@@ -1075,8 +1075,7 @@ function ADM() {
 
   // PAYOUT PROCEDURE MODAL
   var procModal = proc ? React.createElement("div", {
-      className: "fixed inset-0 z-50 flex items-start justify-center overflow-y-auto",
-      style: { background: "rgba(21,22,22,0.6)", padding: "28px 16px" },
+      style: { position: "fixed", top: 0, right: 0, bottom: 0, left: 0, zIndex: 60, display: "flex", alignItems: "flex-start", justifyContent: "center", overflowY: "auto", background: "rgba(21,22,22,0.6)", padding: "28px 16px" },
       onClick: () => setProc(false)
     },
     React.createElement("div", {
@@ -1091,7 +1090,7 @@ function ADM() {
       React.createElement("p", { className: "text-sm text-charcoal/60 mb-6" }, "How to pay an affiliate when a referred deal closes. Do not share outside the team."),
 
       React.createElement("h3", { className: "font-serif text-xl text-brassdeep mb-2", style:{color:"#8F6F3E"} }, "How payment works"),
-      React.createElement("p", { className: "text-sm leading-relaxed mb-5" }, "Affiliates earn only when a customer they referred closes a deal and takes delivery. A submitted form is just a lead, not a closed deal. Money is never paid automatically \u2014 you approve every payout. The system already tracks who referred each lead; your job is to tell Tapfiliate when a referred deal has actually closed."),
+      React.createElement("p", { className: "text-sm leading-relaxed mb-5" }, "Affiliates earn only when a customer they referred closes a deal and takes delivery. A submitted form is just a lead, not a closed deal. When you mark a referred lead Closed here in the console, the conversion is created in Tapfiliate automatically as a pending commission. Money is never paid automatically \u2014 you approve every commission in Tapfiliate after checking the deal."),
 
       React.createElement("h3", { className: "font-serif text-xl mb-3", style:{color:"#8F6F3E"} }, "Commission structure"),
       React.createElement("div", { className: "mb-5 text-sm" },
@@ -1102,7 +1101,7 @@ function ADM() {
           React.createElement("span", null, React.createElement("strong", null, "Override"), " \u2014 who recruited that affiliate (36 mo)"),
           React.createElement("strong", { className: "text-brass" }, "$50"))),
       React.createElement("p", { className: "text-sm leading-relaxed mb-5" },
-        React.createElement("strong", null, "Important: "), "You only enter the $150 direct referral. Tapfiliate automatically pays the $50 override to whoever recruited that affiliate. Two-tier program, single override layer."),
+        React.createElement("strong", null, "Important: "), "Never add conversions by hand in Tapfiliate \u2014 the console creates them when a lead is marked Closed, and a manual one would double-pay. The $150 direct and the $50 override to whoever recruited that affiliate are created together as pending commissions; approve both. Two-tier program, single override layer."),
 
       React.createElement("h3", { className: "font-serif text-xl mb-2", style:{color:"#8F6F3E"} }, "Before paying \u2014 confirm all three"),
       React.createElement("ul", { className: "text-sm leading-relaxed mb-5", style:{listStyle:"disc",paddingLeft:"20px"} },
@@ -1112,12 +1111,12 @@ function ADM() {
 
       React.createElement("h3", { className: "font-serif text-xl mb-2", style:{color:"#8F6F3E"} }, "How to pay (step by step)"),
       React.createElement("ol", { className: "text-sm leading-relaxed mb-5", style:{listStyle:"decimal",paddingLeft:"20px"} },
-        React.createElement("li", null, "Find the closed deal\u2019s lead here in the admin and note its referral code."),
-        React.createElement("li", null, "Log into tapfiliate.com."),
-        React.createElement("li", null, "Left sidebar \u2192 Conversions."),
-        React.createElement("li", null, "Choose to add a conversion manually."),
-        React.createElement("li", null, "Select the affiliate matching the ref code, enter $150, add a note (customer name / deal ID)."),
-        React.createElement("li", null, "Create it. Tapfiliate auto-pays the $50 override up the chain.")),
+        React.createElement("li", null, "When the deal closes, mark the lead Closed here in the console and fill in the deal details. The console creates the Tapfiliate conversion for you (the lead\u2019s panel shows \u201creferral credit\u201d once it\u2019s there)."),
+        React.createElement("li", null, "Do NOT add a conversion manually in Tapfiliate \u2014 it would create a duplicate commission."),
+        React.createElement("li", null, "Once all three checks above are met, log into tapfiliate.com \u2192 Commissions (pending)."),
+        React.createElement("li", null, "Find the pending commission for that deal and confirm the affiliate matches the lead\u2019s referral code."),
+        React.createElement("li", null, "Approve it (and the $50 override that came with it). If the deal fell through, disapprove instead."),
+        React.createElement("li", null, "If the lead\u2019s panel shows a Tapfiliate error instead of referral credit, fix the ref code or contact support \u2014 still don\u2019t add the conversion by hand.")),
 
       React.createElement("h3", { className: "font-serif text-xl mb-2", style:{color:"#8F6F3E"} }, "Approving new affiliates"),
       React.createElement("p", { className: "text-sm leading-relaxed mb-6" }, "New affiliates do not join automatically \u2014 approve each one in Tapfiliate (Affiliates tab). Vet them before they can earn. Once approved, they get their referral link."),
