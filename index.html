@@ -700,7 +700,7 @@ function ADM() {
   var busyS = h(false); var busy = busyS[0], setBusy = busyS[1];
   var errS = h(null); var err = errS[0], setErr = errS[1];
   var procS = h(false); var proc = procS[0], setProc = procS[1];
-  var filtS = h("all"); var filt = filtS[0], setFilt = filtS[1]; var sfS = h("all"); var sfilt = sfS[0], setSfilt = sfS[1]; var zrS = h(0); var setZr = zrS[1]; var nnS = h({}); var newNotes = nnS[0], setNewNotes = nnS[1]; var auS = h((function () { try { return localStorage.getItem("valAuthor") || ""; } catch (e) { return ""; } })()); var author = auS[0], setAuthor = auS[1];
+  var filtS = h("all"); var filt = filtS[0], setFilt = filtS[1]; var sfS = h("all"); var sfilt = sfS[0], setSfilt = sfS[1]; var zrS = h(0); var setZr = zrS[1]; var nnS = h({}); var newNotes = nnS[0], setNewNotes = nnS[1]; var edS = h(null); var editing = edS[0], setEditing = edS[1]; var auS = h((function () { try { return localStorage.getItem("valAuthor") || ""; } catch (e) { return ""; } })()); var author = auS[0], setAuthor = auS[1];
   var openS = h(null); var openKey = openS[0], setOpenKey = openS[1];
   var draftS = h({}); var drafts = draftS[0], setDrafts = draftS[1];
   var pendS = h(""); var pend = pendS[0], setPend = pendS[1];
@@ -757,6 +757,37 @@ function ADM() {
       else setErr("Could not update status. " + ((out && out.error) || ""));
     } catch (e) { setErr("Connection error."); }
     setPend("");
+  }
+  async function writeNotes(lead, lines, msg) {
+    var key = leadKey(lead);
+    var combined = lines.join("\n");
+    setPend(key); setErr(null); setFlash("");
+    try {
+      var out = await adminCall(pw, { action: "notes", source: lead.source, id: lead.id, notes: combined });
+      if (out && out.ok) {
+        patchLead(key, { notes: combined });
+        setDrafts(function (p) { var n = Object.assign({}, p); n[key] = combined; return n; });
+        setEditing(null);
+        setFlash(key + "|" + msg);
+      } else setErr("Could not save notes. " + ((out && out.error) || ""));
+    } catch (e) { setErr("Connection error."); }
+    setPend("");
+  }
+  function noteLines(lead) { return String(lead.notes || "").split("\n").filter(function (s) { return s.trim(); }); }
+  function deleteNote(lead, idx) {
+    var lines = noteLines(lead);
+    if (idx < 0 || idx >= lines.length) return;
+    if (!window.confirm("Delete this note?\n\n" + lines[idx] + "\n\nThis can't be undone.")) return;
+    lines.splice(idx, 1);
+    writeNotes(lead, lines, "Note deleted.");
+  }
+  function editNote(lead, idx, text) {
+    var lines = noteLines(lead);
+    var tx = String(text || "").replace(/\s*\n+\s*/g, " ").trim();
+    if (idx < 0 || idx >= lines.length || !tx) return;
+    var m = lines[idx].match(/^(\[[^\]]+\]\s*)/);
+    lines[idx] = (m ? m[1] : "") + tx + " (edited)";
+    writeNotes(lead, lines, "Note updated.");
   }
   async function addNote(lead) {
     var key = leadKey(lead);
@@ -1069,14 +1100,26 @@ function ADM() {
 
       React.createElement("div", { className: "field-label mb-2" }, "Notes"),
       (function () {
-        var lines = String(lead.notes || "").split("\n").filter(function (s) { return s.trim(); }).reverse();
-        if (!lines.length) return React.createElement("div", { className: "text-charcoal/50 text-sm mb-3" }, "No notes yet.");
+        var all = String(lead.notes || "").split("\n").filter(function (s) { return s.trim(); });
+        if (!all.length) return React.createElement("div", { className: "text-charcoal/50 text-sm mb-3" }, "No notes yet.");
+        var linkSt = { fontSize: "0.7rem", marginLeft: "10px", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline" };
         return React.createElement("div", { className: "mb-4", style: { borderLeft: "2px solid #B8935C", paddingLeft: "12px" } },
-          lines.map(function (ln, i) {
-            var m = ln.match(/^\[([^\]]+)\]\s*(.*)$/);
-            return React.createElement("div", { key: "n" + i, className: "text-sm", style: { padding: "5px 0", borderBottom: "1px solid rgba(21,22,22,0.08)", color: "#151616" } },
+          all.map(function (ln, idx) { return { ln: ln, idx: idx }; }).reverse().map(function (it) {
+            var m = it.ln.match(/^\[([^\]]+)\]\s*(.*)$/);
+            var isEd = editing && editing.key === key && editing.idx === it.idx;
+            if (isEd) {
+              return React.createElement("div", { key: "n" + it.idx, style: { padding: "6px 0", borderBottom: "1px solid rgba(21,22,22,0.08)" } },
+                React.createElement("input", { type: "text", value: editing.text, autoFocus: true,
+                  onChange: function (e) { var v = e.target.value; setEditing(function (p) { return Object.assign({}, p, { text: v }); }); },
+                  style: { width: "100%", padding: "6px 8px", fontSize: "0.9rem", border: "1px solid #B8935C", background: "#FBF8F1", fontFamily: "inherit" } }),
+                React.createElement("button", { type: "button", disabled: working, onClick: function () { editNote(lead, it.idx, editing.text); }, style: Object.assign({}, linkSt, { marginLeft: 0, color: "#3C5D45", fontWeight: 600 }) }, "Save"),
+                React.createElement("button", { type: "button", onClick: function () { setEditing(null); }, style: Object.assign({}, linkSt, { color: "rgba(21,22,22,0.6)" }) }, "Cancel"));
+            }
+            return React.createElement("div", { key: "n" + it.idx, className: "text-sm", style: { padding: "5px 0", borderBottom: "1px solid rgba(21,22,22,0.08)", color: "#151616" } },
               m ? React.createElement("span", { style: { fontSize: "0.72rem", color: "#8F6F3E", fontWeight: 600, marginRight: "8px" } }, m[1]) : null,
-              m ? m[2] : ln);
+              m ? m[2] : it.ln,
+              React.createElement("button", { type: "button", disabled: working, onClick: function () { setEditing({ key: key, idx: it.idx, text: (m ? m[2] : it.ln).replace(/\s*\(edited\)$/, "") }); }, style: Object.assign({}, linkSt, { color: "rgba(21,22,22,0.55)" }) }, "Edit"),
+              React.createElement("button", { type: "button", disabled: working, onClick: function () { deleteNote(lead, it.idx); }, style: Object.assign({}, linkSt, { color: "#8E4030" }) }, "Delete"));
           }));
       })(),
       React.createElement("div", { className: "flex flex-wrap items-center gap-2 mb-2 text-sm" },
