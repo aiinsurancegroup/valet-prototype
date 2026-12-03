@@ -738,10 +738,22 @@ function ADM() {
   }
   async function setStatus(lead, status) {
     var key = leadKey(lead);
+    if (!author) { setErr("Tap Sal or Dave (Writing as, below) first so we know who updated it."); return; }
     setPend(key); setErr(null); setFlash("");
     try {
       var out = await adminCall(pw, { action: "mark", source: lead.source, id: lead.id, status: status });
-      if (out && out.ok) { patchLead(key, { status: status }); setFlash(key + "|Status set to " + status + "."); }
+      if (out && out.ok) {
+        patchLead(key, { status: status });
+        var lbl = ((STATUS_PRESETS.filter(function (p) { return p.key === status; })[0]) || { label: status }).label;
+        var stamp = new Date().toLocaleString("en-US", { month: "numeric", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+        var line = "[" + stamp + " \u00b7 " + author + "] Marked " + lbl;
+        var combined = (lead.notes ? String(lead.notes).replace(/\s+$/, "") + "\n" : "") + line;
+        try {
+          var o2 = await adminCall(pw, { action: "notes", source: lead.source, id: lead.id, notes: combined });
+          if (o2 && o2.ok) { patchLead(key, { notes: combined }); setDrafts(function (p) { var n = Object.assign({}, p); n[key] = combined; return n; }); }
+        } catch (e2) {}
+        setFlash(key + "|Marked " + lbl + " and logged in notes.");
+      }
       else setErr("Could not update status. " + ((out && out.error) || ""));
     } catch (e) { setErr("Connection error."); }
     setPend("");
@@ -1012,7 +1024,18 @@ function ADM() {
           React.createElement("span", { className: "eyebrow", style: { color: "#8F6F3E" } }, LEAD_LABEL[lead.source] || lead.source),(function(){var c=(lead.tcpa_consent!==undefined&&lead.tcpa_consent!==null)?lead.tcpa_consent:lead.sms_consent; if(c===true||c==="true") return React.createElement("span",{style:{background:"#3C5D45",color:"#F4EFE3",fontSize:"11px",fontWeight:600,padding:"2px 9px",borderRadius:"10px",letterSpacing:"0.04em"}},"Texts OK"); if(c===false||c==="false") return React.createElement("span",{style:{background:"#e6dfcf",color:"#6b6b68",fontSize:"11px",fontWeight:600,padding:"2px 9px",borderRadius:"10px",letterSpacing:"0.04em"}},"No texts"); return null;})()),
         React.createElement("div", { className: "text-charcoal/60 text-sm mt-1" }, contact || "\u2014"),
         lead.detail ? React.createElement("div", { className: "text-charcoal/50 text-sm mt-0.5" }, lead.detail) : null,
-        lead.location ? React.createElement("div", { className: "text-charcoal/50 text-sm mt-0.5" }, window.__valZipLabel ? window.__valZipLabel(lead.location) : lead.location) : null),
+        lead.location ? React.createElement("div", { className: "text-charcoal/50 text-sm mt-0.5" }, window.__valZipLabel ? window.__valZipLabel(lead.location) : lead.location) : null,
+        (function () {
+          var ls = String(lead.notes || "").split("\n").filter(function (s) { return s.trim(); });
+          if (!ls.length) return null;
+          var last = ls[ls.length - 1];
+          var m = last.match(/^\[([^\]]+)\]\s*(.*)$/);
+          var txt = m ? m[2] : last;
+          if (txt.length > 90) txt = txt.slice(0, 90) + "\u2026";
+          return React.createElement("div", { className: "text-sm mt-1", style: { color: "#151616", background: "rgba(184,147,92,0.12)", padding: "3px 8px", borderLeft: "2px solid #B8935C" } },
+            React.createElement("span", { style: { fontSize: "0.7rem", color: "#8F6F3E", fontWeight: 600, marginRight: "6px" } }, (m ? m[1] : "Note") + (ls.length > 1 ? " \u00b7 " + ls.length + " notes" : "")),
+            txt);
+        })()),
       React.createElement("div", { className: "text-right", style: { flexShrink: 0 } },
         React.createElement("span", { style: { background: pillBg, color: "#F4EFE3", fontSize: "0.62rem", letterSpacing: "0.14em", textTransform: "uppercase", padding: "3px 9px", whiteSpace: "nowrap" } }, ((STATUS_PRESETS.filter(function (p) { return p.key === status; })[0]) || { label: status }).label),
         React.createElement("div", { className: "text-charcoal/55 text-xs mt-2" }, fmtDate(lead.created_at)),
