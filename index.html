@@ -679,8 +679,8 @@ function fmtDate(iso) {
   if (!iso) return "-";
   try { return new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York" }); } catch (e) { return iso; }
 }
-var LEAD_LABEL = { credit_app: "Credit App", qualifier: "Qualifier", deal_check: "Deal Check", lease_return: "Lease Return" };
-var LEAD_TABS = ["all", "qualifier", "deal_check", "credit_app", "lease_return"];
+var LEAD_LABEL = { credit_app: "Credit App", qualifier: "Qualifier", deal_check: "Deal Check", lease_return: "Lease Return", manual: "Manual" };
+var LEAD_TABS = ["all", "qualifier", "deal_check", "credit_app", "lease_return", "manual"];
 var STATUS_PRESETS = [
   { key: "new", label: "New" },
   { key: "contacted", label: "Contacted" },
@@ -705,6 +705,55 @@ function ADM() {
   var draftS = h({}); var drafts = draftS[0], setDrafts = draftS[1];
   var pendS = h(""); var pend = pendS[0], setPend = pendS[1];
   var flashS = h(""); var flash = flashS[0], setFlash = flashS[1];
+  var closeS = h(null); var closeForm = closeS[0], setCloseForm = closeS[1];
+  var addS = h(null); var addForm = addS[0], setAddForm = addS[1];
+  var dealsS = h(false); var dealsOpen = dealsS[0], setDealsOpen = dealsS[1];
+  var fuS = h({}); var fuDrafts = fuS[0], setFuDrafts = fuS[1];
+  var mBusyS = h(false); var mBusy = mBusyS[0], setMBusy = mBusyS[1];
+  var mErrS = h(null); var mErr = mErrS[0], setMErr = mErrS[1];
+
+  function nyToday() {
+    try { return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()); }
+    catch (e) { return new Date().toISOString().slice(0, 10); }
+  }
+  function fmtDay(ymd) {
+    var m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? (parseInt(m[2], 10) + "/" + parseInt(m[3], 10) + "/" + m[1]) : (ymd || "");
+  }
+  function fmtMoney(v) {
+    if (v === null || v === undefined || v === "" || !isFinite(Number(v))) return "—";
+    var n = Number(v), cents = Math.round(n * 100) % 100 !== 0;
+    return "$" + n.toLocaleString("en-US", { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: 2 });
+  }
+  function nowStamp() {
+    return new Date().toLocaleString("en-US", { month: "numeric", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+  function dealLabel(t) { return t === "purchase" ? "Purchase" : t === "lease" ? "Lease" : ""; }
+
+  // Possible duplicates: leads that share a phone (last 10 digits) or email with another lead
+  var dupOf = (function () {
+    var byKey = {}, out = {};
+    leads.forEach(function (l) {
+      var ks = [];
+      var ph = String(l.phone || "").replace(/[^0-9]/g, "");
+      if (ph.length >= 7) ks.push("p:" + ph.slice(-10));
+      var em = String(l.email || "").trim().toLowerCase();
+      if (em.indexOf("@") > 0) ks.push("e:" + em);
+      ks.forEach(function (k) { (byKey[k] = byKey[k] || []).push(l); });
+    });
+    Object.keys(byKey).forEach(function (k) {
+      var group = byKey[k];
+      if (group.length < 2) return;
+      group.forEach(function (l) {
+        var lk = leadKey(l);
+        out[lk] = out[lk] || [];
+        group.forEach(function (o) {
+          if (leadKey(o) !== lk && out[lk].indexOf(o) === -1) out[lk].push(o);
+        });
+      });
+    });
+    return out;
+  })();
 
   function patchLead(key, patch) {
     setLeads(function (prev) {
@@ -736,8 +785,99 @@ function ADM() {
     } catch (e) { setErr("Connection error."); }
     setBusy(false);
   }
+  function openCloseForm(lead) {
+    if (!author) { setErr("Tap Sal or Dave (Writing as, below) first so we know who updated it."); return; }
+    setErr(null); setMErr(null);
+    setCloseForm({
+      key: leadKey(lead), name: lead.name || "",
+      deal_type: lead.deal_type || "lease",
+      vehicle: lead.deal_vehicle || "",
+      commission: lead.deal_commission === null || lead.deal_commission === undefined ? "" : String(lead.deal_commission),
+      date: lead.closed_at || nyToday(),
+      editing: (lead.status || "new") === "closed"
+    });
+  }
+  async function submitClose() {
+    var f = closeForm; if (!f) return;
+    var lead = leads.filter(function (l) { return leadKey(l) === f.key; })[0];
+    if (!lead) { setCloseForm(null); return; }
+    if (f.commission !== "" && (!isFinite(Number(f.commission)) || Number(f.commission) < 0)) { setMErr("Commission must be a number (no $ or commas)."); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date || "")) { setMErr("Pick a close date."); return; }
+    setMBusy(true); setMErr(null);
+    try {
+      var out = await adminCall(pw, { action: "close", source: lead.source, id: lead.id, deal_type: f.deal_type, deal_vehicle: f.vehicle, deal_commission: f.commission === "" ? null : Number(f.commission), closed_at: f.date });
+      if (!out || !out.ok) { setMErr("Could not save. " + ((out && out.error) || "")); setMBusy(false); return; }
+      var key = f.key;
+      var fresh = Object.assign({}, out.lead || {});
+      // Log it in the notes, same as other status clicks
+      var bits = [dealLabel(f.deal_type), String(f.vehicle || "").trim(), f.commission !== "" ? fmtMoney(f.commission) + " commission" : ""].filter(Boolean).join(" · ");
+      var line = "[" + nowStamp() + " · " + author + "] " + (f.editing ? "Updated deal" : "Marked Closed") + (bits ? " — " + bits : "");
+      var combined = (lead.notes ? String(lead.notes).replace(/\s+$/, "") + "\n" : "") + line;
+      try {
+        var o2 = await adminCall(pw, { action: "notes", source: lead.source, id: lead.id, notes: combined });
+        if (o2 && o2.ok) { fresh.notes = combined; setDrafts(function (p) { var n = Object.assign({}, p); n[key] = combined; return n; }); }
+      } catch (e2) {}
+      patchLead(key, fresh);
+      var msg = [f.editing ? "Deal updated." : "Marked Closed."];
+      var a = out.affiliate || {};
+      if (a.status === "created") msg.push("Tapfiliate conversion #" + a.conversion_id + " created for " + (a.affiliate || "the referrer") + " (commission pending your approval).");
+      else if (a.status === "error") msg.push("Tapfiliate credit FAILED: " + a.error);
+      else if (a.status === "already_credited") msg.push("Affiliate already credited (#" + a.conversion_id + ").");
+      var p = out.partner || {}, iv = out.invite || {};
+      if (p.status === "is_partner") msg.push("Customer is a Valet Partner (" + (p.name || p.affiliate_id) + ").");
+      if (p.status === "error") msg.push("Partner check failed: " + p.error);
+      if (iv.status === "sent") msg.push("Partner invite emailed.");
+      if (iv.status === "error") msg.push("Partner invite FAILED: " + iv.error);
+      setFlash(key + "|" + msg.join(" "));
+      setOpenKey(key);
+      setCloseForm(null);
+    } catch (e) { setMErr("Connection error."); }
+    setMBusy(false);
+  }
+  async function saveFollowUp(lead, val) {
+    var key = leadKey(lead);
+    setPend(key); setErr(null); setFlash("");
+    try {
+      var out = await adminCall(pw, { action: "followup", source: lead.source, id: lead.id, follow_up_on: val || null });
+      if (out && out.ok) {
+        patchLead(key, { follow_up_on: out.follow_up_on || null });
+        setFuDrafts(function (p) { var n = Object.assign({}, p); delete n[key]; return n; });
+        setFlash(key + "|" + (out.follow_up_on ? "Follow-up set for " + fmtDay(out.follow_up_on) + "." : "Follow-up cleared."));
+      } else setErr("Could not save follow-up. " + ((out && out.error) || ""));
+    } catch (e) { setErr("Connection error."); }
+    setPend("");
+  }
+  async function submitAdd() {
+    var f = addForm; if (!f) return;
+    if (!String(f.name || "").trim()) { setMErr("Name is required."); return; }
+    if (!String(f.phone || "").trim() && !String(f.email || "").trim()) { setMErr("Add a phone or an email."); return; }
+    setMBusy(true); setMErr(null);
+    try {
+      var out = await adminCall(pw, { action: "add_lead", name: f.name, phone: f.phone, email: f.email, zip: f.zip, wants: f.wants, lead_source: f.source, ref_code: f.source === "Referral" ? f.ref_code : "" });
+      if (out && out.ok && out.lead) {
+        var nl = out.lead;
+        if (author) {
+          var line = "[" + nowStamp() + " · " + author + "] Added lead (" + f.source + ")";
+          try {
+            var o2 = await adminCall(pw, { action: "notes", source: nl.source, id: nl.id, notes: line });
+            if (o2 && o2.ok) nl = Object.assign({}, nl, { notes: line });
+          } catch (e2) {}
+        }
+        setLeads(function (prev) { return [nl].concat(prev); });
+        setFilt("all"); setSfilt("all");
+        setOpenKey(leadKey(nl));
+        setFlash(leadKey(nl) + "|Lead added.");
+        setAddForm(null);
+      } else {
+        var em = (out && out.error) || "";
+        setMErr(em === "bad_email" ? "That email doesn't look right." : em === "missing_contact" ? "Add a phone or an email." : "Could not add. " + em);
+      }
+    } catch (e) { setMErr("Connection error."); }
+    setMBusy(false);
+  }
   async function setStatus(lead, status) {
     var key = leadKey(lead);
+    if (status === "closed") { openCloseForm(lead); return; }
     if (!author) { setErr("Tap Sal or Dave (Writing as, below) first so we know who updated it."); return; }
     setPend(key); setErr(null); setFlash("");
     try {
@@ -997,6 +1137,115 @@ function ADM() {
           React.createElement("strong", null, "Track & honor: "), "When a partner hits 5 paid direct referrals, record the earned credit (name, date qualified, not yet used). Hold it until they lease/buy their next car through Valet, then apply $250 to their down payment and mark it used. One credit per partner per pilot."))
     )) : null;
 
+  // ---- Shared modal shell for the close-deal form, Add Lead and Closed Deals ----
+  function modalShell(onClose, maxW, kids) {
+    return React.createElement("div", {
+        style: { position: "fixed", top: 0, right: 0, bottom: 0, left: 0, zIndex: 60, display: "flex", alignItems: "flex-start", justifyContent: "center", overflowY: "auto", background: "rgba(21,22,22,0.6)", padding: "28px 16px" },
+        onClick: function () { if (!mBusy) onClose(); }
+      },
+      React.createElement("div", {
+          className: "bg-cream text-charcoal w-full rounded-sm shadow-xl",
+          style: { maxWidth: maxW, padding: "24px 28px 28px", maxHeight: "calc(100vh - 56px)", overflowY: "auto", position: "relative" },
+          onClick: function (e) { e.stopPropagation(); }
+        },
+        React.createElement("button", { type: "button", onClick: function () { if (!mBusy) onClose(); }, className: "btn-ghost", style: { float: "right", padding: "4px 14px" } }, "Close"),
+        kids));
+  }
+  var inSt = { width: "100%", padding: "8px 10px", fontSize: "0.95rem", border: "1px solid rgba(21,22,22,0.25)", background: "#FBF8F1", fontFamily: "inherit", color: "#151616" };
+  function fld(label, input) {
+    return React.createElement("label", { style: { display: "block", marginBottom: "14px" } },
+      React.createElement("div", { className: "field-label", style: { marginBottom: "4px" } }, label), input);
+  }
+  function chipRow(opts, val, onPick) {
+    return React.createElement("div", { className: "flex flex-wrap gap-2" }, opts.map(function (o) {
+      var on = val === o.key;
+      return React.createElement("button", { key: o.key, type: "button", onClick: function () { onPick(o.key); },
+        style: { padding: "7px 16px", fontSize: "0.75rem", letterSpacing: "0.1em", textTransform: "uppercase", border: "1px solid " + (on ? "#B8935C" : "rgba(21,22,22,0.25)"), background: on ? "#B8935C" : "transparent", color: on ? "#151616" : "rgba(21,22,22,0.7)", cursor: "pointer" } }, o.label);
+    }));
+  }
+  function setCF(k, v) { setCloseForm(function (p) { var n = Object.assign({}, p); n[k] = v; return n; }); }
+  function setAF(k, v) { setAddForm(function (p) { var n = Object.assign({}, p); n[k] = v; return n; }); }
+  var mErrEl = mErr ? React.createElement("p", { className: "text-sm mb-3", style: { color: "#8E4030" } }, mErr) : null;
+
+  var closeModal = closeForm ? modalShell(function () { setCloseForm(null); setMErr(null); }, "460px", [
+    React.createElement("p", { key: "e", className: "eyebrow text-brass" }, closeForm.editing ? "Edit deal" : "Mark Closed"),
+    React.createElement("h2", { key: "h", className: "font-serif text-2xl mb-5" }, closeForm.name || "Closed deal"),
+    React.createElement("div", { key: "f" },
+      fld("Deal type", chipRow([{ key: "lease", label: "Lease" }, { key: "purchase", label: "Purchase" }], closeForm.deal_type, function (v) { setCF("deal_type", v); })),
+      fld("Vehicle", React.createElement("input", { type: "text", value: closeForm.vehicle, placeholder: "e.g. 2026 BMW X5 xDrive40i", onChange: function (e) { setCF("vehicle", e.target.value); }, style: inSt })),
+      fld("Commission $", React.createElement("input", { type: "number", inputMode: "decimal", min: "0", step: "0.01", value: closeForm.commission, placeholder: "e.g. 1200", onChange: function (e) { setCF("commission", e.target.value); }, style: inSt })),
+      fld("Close date", React.createElement("input", { type: "date", value: closeForm.date, onChange: function (e) { setCF("date", e.target.value); }, style: inSt }))),
+    React.createElement("p", { key: "n", className: "text-xs text-charcoal/60 mb-4", style: { lineHeight: 1.5 } },
+      closeForm.editing ? "Saving updates the deal details. A referral credit or partner invite already sent will not be repeated."
+        : "Saving marks the lead Closed. If it has a referral code, the referrer gets a $150 conversion in Tapfiliate, pending your approval. If the customer isn't a Valet Partner yet, they get one partner invite email."),
+    mErrEl,
+    React.createElement("div", { key: "b", className: "flex gap-3" },
+      React.createElement("button", { type: "button", disabled: mBusy, onClick: submitClose, className: "btn-primary disabled:opacity-40" }, mBusy ? "Saving…" : (closeForm.editing ? "Save deal" : "Mark Closed")),
+      React.createElement("button", { type: "button", disabled: mBusy, onClick: function () { setCloseForm(null); setMErr(null); }, className: "btn-ghost" }, "Cancel"))
+  ]) : null;
+
+  var addModal = addForm ? modalShell(function () { setAddForm(null); setMErr(null); }, "480px", [
+    React.createElement("p", { key: "e", className: "eyebrow text-brass" }, "Phone · Walk-in · Referral"),
+    React.createElement("h2", { key: "h", className: "font-serif text-2xl mb-5" }, "Add Lead"),
+    React.createElement("div", { key: "f" },
+      fld("Name *", React.createElement("input", { type: "text", value: addForm.name, autoFocus: true, onChange: function (e) { setAF("name", e.target.value); }, style: inSt })),
+      fld("Phone", React.createElement("input", { type: "tel", value: addForm.phone, onChange: function (e) { setAF("phone", e.target.value); }, style: inSt })),
+      fld("Email", React.createElement("input", { type: "email", value: addForm.email, onChange: function (e) { setAF("email", e.target.value); }, style: inSt })),
+      fld("ZIP", React.createElement("input", { type: "text", inputMode: "numeric", maxLength: 10, value: addForm.zip, onChange: function (e) { setAF("zip", e.target.value); }, style: inSt })),
+      fld("What they want", React.createElement("textarea", { rows: 2, value: addForm.wants, placeholder: "e.g. 2026 RAV4 lease, around $450/mo, needs it by March", onChange: function (e) { setAF("wants", e.target.value); }, style: Object.assign({}, inSt, { resize: "vertical" }) })),
+      fld("Source", chipRow([{ key: "Phone", label: "Phone" }, { key: "Walk-in", label: "Walk-in" }, { key: "Referral", label: "Referral" }, { key: "Other", label: "Other" }], addForm.source, function (v) { setAF("source", v); })),
+      addForm.source === "Referral" ? fld("Partner referral code (optional)", React.createElement("input", { type: "text", value: addForm.ref_code, placeholder: "Their Tapfiliate code, if a Valet Partner sent them", onChange: function (e) { setAF("ref_code", e.target.value); }, style: inSt })) : null),
+    React.createElement("p", { key: "n", className: "text-xs text-charcoal/60 mb-4" }, "Name plus a phone or email is required." + (author ? "" : " Tip: tap Sal or Dave on any lead first so the add is logged with your name.")),
+    mErrEl,
+    React.createElement("div", { key: "b", className: "flex gap-3" },
+      React.createElement("button", { type: "button", disabled: mBusy, onClick: submitAdd, className: "btn-primary disabled:opacity-40" }, mBusy ? "Saving…" : "Add Lead"),
+      React.createElement("button", { type: "button", disabled: mBusy, onClick: function () { setAddForm(null); setMErr(null); }, className: "btn-ghost" }, "Cancel"))
+  ]) : null;
+
+  var dealsModal = null;
+  if (dealsOpen) {
+    var closedLeads = leads.filter(function (l) { return (l.status || "new") === "closed"; });
+    closedLeads.sort(function (a, b) { return String(b.closed_at || b.created_at).localeCompare(String(a.closed_at || a.created_at)); });
+    var totalComm = 0, googleN = 0, missingN = 0;
+    closedLeads.forEach(function (l) {
+      if (l.deal_commission !== null && l.deal_commission !== undefined && isFinite(Number(l.deal_commission))) totalComm += Number(l.deal_commission);
+      if (l.google) googleN++;
+      if (!l.deal_type) missingN++;
+    });
+    var stat = function (k, lbl, v) {
+      return React.createElement("div", { key: k, style: { flex: "1 1 140px", border: "1px solid rgba(21,22,22,0.15)", padding: "12px 14px", background: "#FBF8F1" } },
+        React.createElement("div", { className: "field-label" }, lbl),
+        React.createElement("div", { className: "font-serif", style: { fontSize: "1.6rem", lineHeight: 1.2 } }, v));
+    };
+    dealsModal = modalShell(function () { setDealsOpen(false); }, "820px", [
+      React.createElement("p", { key: "e", className: "eyebrow text-brass" }, "Valet Admin"),
+      React.createElement("h2", { key: "h", className: "font-serif text-3xl mb-5" }, "Closed Deals"),
+      React.createElement("div", { key: "s", className: "flex flex-wrap gap-3 mb-6" },
+        stat("n", "Deals", String(closedLeads.length)),
+        stat("c", "Total commission", fmtMoney(Math.round(totalComm * 100) / 100)),
+        stat("g", "From Google Ads", String(googleN))),
+      missingN ? React.createElement("p", { key: "m", className: "text-sm mb-4", style: { color: "#8E4030" } }, missingN + " closed lead" + (missingN === 1 ? " has" : "s have") + " no deal details yet — open the lead and use “Edit deal details”.") : null,
+      closedLeads.length === 0 ? React.createElement("p", { key: "z", className: "text-charcoal/60" }, "No closed deals yet.") :
+      React.createElement("div", { key: "t", style: { overflowX: "auto" } },
+        React.createElement("table", { style: { width: "100%", borderCollapse: "collapse", fontSize: "0.88rem" } },
+          React.createElement("thead", null, React.createElement("tr", null,
+            ["Closed", "Customer", "Type", "Vehicle", "Commission", "Source", "Referred by"].map(function (hd) {
+              return React.createElement("th", { key: hd, style: { textAlign: hd === "Commission" ? "right" : "left", padding: "6px 8px", borderBottom: "2px solid #B8935C", fontSize: "0.68rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "#8F6F3E", whiteSpace: "nowrap" } }, hd);
+            }))),
+          React.createElement("tbody", null, closedLeads.map(function (l) {
+            var td = function (k, v, al) { return React.createElement("td", { key: k, style: { padding: "7px 8px", borderBottom: "1px solid rgba(21,22,22,0.1)", textAlign: al || "left", verticalAlign: "top" } }, v); };
+            return React.createElement("tr", { key: leadKey(l), style: { cursor: "pointer" }, onClick: function () { setDealsOpen(false); setFilt("all"); setSfilt("closed"); setOpenKey(leadKey(l)); } },
+              td("d", l.closed_at ? fmtDay(l.closed_at) : "—"),
+              td("n", l.name || "(no name)"),
+              td("t", dealLabel(l.deal_type) || React.createElement("span", { style: { color: "#8E4030" } }, "missing")),
+              td("v", l.deal_vehicle || "—"),
+              td("c", fmtMoney(l.deal_commission), "right"),
+              td("s", (LEAD_LABEL[l.source] || l.source) + (l.google ? " · Google Ads" : "")),
+              td("r", l.ref_code ? (l.referred_by || l.ref_code) : "—"));
+          }))))
+    ]);
+  }
+
   // LEAD LIST
   function countFor(s) {
     if (s === "all") return leads.length;
@@ -1052,10 +1301,27 @@ function ADM() {
       React.createElement("div", { style: { minWidth: 0 } },
         React.createElement("div", { className: "flex items-center gap-3 flex-wrap" },
           React.createElement("span", { className: "font-serif text-lg" }, lead.name || "(no name)"),
-          React.createElement("span", { className: "eyebrow", style: { color: "#8F6F3E" } }, LEAD_LABEL[lead.source] || lead.source),(function(){var c=(lead.tcpa_consent!==undefined&&lead.tcpa_consent!==null)?lead.tcpa_consent:lead.sms_consent; if(c===true||c==="true") return React.createElement("span",{style:{background:"#3C5D45",color:"#F4EFE3",fontSize:"11px",fontWeight:600,padding:"2px 9px",borderRadius:"10px",letterSpacing:"0.04em"}},"Texts OK"); if(c===false||c==="false") return React.createElement("span",{style:{background:"#e6dfcf",color:"#6b6b68",fontSize:"11px",fontWeight:600,padding:"2px 9px",borderRadius:"10px",letterSpacing:"0.04em"}},"No texts"); return null;})()),
+          React.createElement("span", { className: "eyebrow", style: { color: "#8F6F3E" } }, LEAD_LABEL[lead.source] || lead.source),(function(){var c=(lead.tcpa_consent!==undefined&&lead.tcpa_consent!==null)?lead.tcpa_consent:lead.sms_consent; if(c===true||c==="true") return React.createElement("span",{style:{background:"#3C5D45",color:"#F4EFE3",fontSize:"11px",fontWeight:600,padding:"2px 9px",borderRadius:"10px",letterSpacing:"0.04em"}},"Texts OK"); if(c===false||c==="false") return React.createElement("span",{style:{background:"#e6dfcf",color:"#6b6b68",fontSize:"11px",fontWeight:600,padding:"2px 9px",borderRadius:"10px",letterSpacing:"0.04em"}},"No texts"); return null;})(),
+          lead.partner_affiliate_id ? React.createElement("span", { title: "Tapfiliate affiliate: " + lead.partner_affiliate_id, style: { background: "#151616", color: "#D9BC8C", fontSize: "11px", fontWeight: 600, padding: "2px 9px", borderRadius: "10px", letterSpacing: "0.04em" } }, "Valet Partner") : null),
         React.createElement("div", { className: "text-charcoal/60 text-sm mt-1" }, contact || "\u2014"),
         lead.detail ? React.createElement("div", { className: "text-charcoal/50 text-sm mt-0.5" }, lead.detail) : null,
         lead.location ? React.createElement("div", { className: "text-charcoal/50 text-sm mt-0.5" }, window.__valZipLabel ? window.__valZipLabel(lead.location) : lead.location) : null,
+        lead.ref_code ? React.createElement("div", { className: "text-sm mt-0.5", style: { color: "#8F6F3E" } }, "Referred by: " + (lead.referred_by || ("code " + lead.ref_code + " (no matching partner found)"))) : null,
+        (function () {
+          var d = dupOf[key];
+          if (!d || !d.length) return null;
+          var first = d[0];
+          return React.createElement("div", { className: "text-sm mt-0.5", style: { color: "#8E4030", fontWeight: 600 } },
+            "Possible duplicate of " + (first.name || "(no name)") + " (" + (LEAD_LABEL[first.source] || first.source) + ")" + (d.length > 1 ? " +" + (d.length - 1) + " more" : ""));
+        })(),
+        status === "closed" && lead.deal_type ? React.createElement("div", { className: "text-sm mt-0.5", style: { color: "#3C5D45", fontWeight: 600 } },
+          [dealLabel(lead.deal_type), lead.deal_vehicle, lead.deal_commission !== null && lead.deal_commission !== undefined ? fmtMoney(lead.deal_commission) : null, lead.closed_at ? "closed " + fmtDay(lead.closed_at) : null].filter(Boolean).join(" \u00b7 ")) : null,
+        (function () {
+          if (!lead.follow_up_on || status === "closed" || status === "dead") return null;
+          var today = nyToday(), due = lead.follow_up_on <= today;
+          return React.createElement("div", { className: "text-xs mt-1", style: { display: "inline-block", padding: "2px 8px", borderRadius: "10px", background: due ? "#8E4030" : "rgba(62,92,118,0.12)", color: due ? "#F4EFE3" : "#3E5C76", fontWeight: 600 } },
+            (lead.follow_up_on < today ? "Follow-up overdue \u00b7 " : lead.follow_up_on === today ? "Follow up today \u00b7 " : "Follow up ") + fmtDay(lead.follow_up_on));
+        })(),
         (function () {
           var ls = String(lead.notes || "").split("\n").filter(function (s) { return s.trim(); });
           if (!ls.length) return null;
@@ -1080,6 +1346,33 @@ function ADM() {
         lead.email ? React.createElement("a", { href: "mailto:" + lead.email, className: "text-charcoal hover:text-brass-deep" }, "Email " + lead.email) : null,
         lead.location ? React.createElement("span", { className: "text-charcoal/60" }, lead.location) : null,
         lead.ref_code ? React.createElement("span", { className: "text-charcoal/60" }, "Ref: " + lead.ref_code) : null),
+
+      (status === "closed" || lead.deal_type || lead.tap_conversion_id || lead.tap_error || lead.invite_sent_at || lead.partner_affiliate_id || lead.partner_checked_at) ?
+        React.createElement("div", { className: "mb-6 text-sm", style: { border: "1px solid rgba(60,93,69,0.35)", background: "rgba(60,93,69,0.06)", padding: "12px 14px" } },
+          React.createElement("div", { className: "flex items-center justify-between flex-wrap gap-2 mb-1" },
+            React.createElement("div", { className: "field-label", style: { color: "#3C5D45" } }, "Closed deal"),
+            status === "closed" ? React.createElement("button", { type: "button", disabled: working, onClick: function () { openCloseForm(lead); }, style: { fontSize: "0.72rem", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", color: "#3C5D45", fontWeight: 600 } }, lead.deal_type ? "Edit deal details" : "Add deal details") : null),
+          lead.deal_type ? React.createElement("div", null,
+            React.createElement("strong", null, dealLabel(lead.deal_type)), " · " + (lead.deal_vehicle || "vehicle not entered") + " · Commission " + fmtMoney(lead.deal_commission) + " · Closed " + (lead.closed_at ? fmtDay(lead.closed_at) : "—"))
+            : React.createElement("div", { className: "text-charcoal/60" }, "No deal details saved yet."),
+          lead.ref_code ? React.createElement("div", { className: "mt-1" },
+            lead.tap_conversion_id && lead.tap_conversion_id !== "pending" ? "Referral credit: Tapfiliate conversion #" + lead.tap_conversion_id + " for " + (lead.referred_by || lead.ref_code) + " — approve it in Tapfiliate."
+              : lead.tap_conversion_id === "pending" ? "Referral credit: being created in Tapfiliate… (refresh in a minute)"
+              : status === "closed" ? "Referral credit: not created yet." : null) : null,
+          lead.tap_error ? React.createElement("div", { className: "mt-1", style: { color: "#8E4030" } }, "Tapfiliate: " + lead.tap_error + (lead.tap_conversion_id ? "" : " — fix the code, then use Edit deal details → Save to retry.")) : null,
+          lead.partner_affiliate_id ? React.createElement("div", { className: "mt-1" }, "Customer is a Valet Partner (Tapfiliate: " + lead.partner_affiliate_id + ").") : null,
+          lead.invite_sent_at ? React.createElement("div", { className: "mt-1" }, "Partner invite sent " + fmtDate(lead.invite_sent_at)) : null,
+          (!lead.invite_sent_at && !lead.partner_affiliate_id && status === "closed" && lead.deal_type && !lead.email) ? React.createElement("div", { className: "mt-1 text-charcoal/60" }, "No email on file, so no partner invite was sent.") : null)
+        : null,
+
+      React.createElement("div", { className: "flex flex-wrap items-center gap-2 mb-6 text-sm" },
+        React.createElement("span", { className: "field-label", style: { margin: 0 } }, "Follow up on"),
+        React.createElement("input", { type: "date", disabled: working,
+          value: fuDrafts[key] !== undefined ? fuDrafts[key] : (lead.follow_up_on || ""),
+          onChange: function (e) { var v = e.target.value; setFuDrafts(function (p) { var n = Object.assign({}, p); n[key] = v; return n; }); },
+          style: { padding: "5px 8px", border: "1px solid rgba(21,22,22,0.25)", background: "#FBF8F1", fontFamily: "inherit", fontSize: "0.9rem" } }),
+        (fuDrafts[key] !== undefined && fuDrafts[key] !== (lead.follow_up_on || "")) ? React.createElement("button", { type: "button", disabled: working, onClick: function () { saveFollowUp(lead, fuDrafts[key]); }, className: "btn-ghost", style: { padding: "5px 14px" } }, "Save date") : null,
+        lead.follow_up_on ? React.createElement("button", { type: "button", disabled: working, onClick: function () { saveFollowUp(lead, null); }, style: { fontSize: "0.72rem", background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", color: "rgba(21,22,22,0.6)" } }, "Clear") : null),
 
       React.createElement("div", { className: "field-label mb-2" }, "Status"),
       React.createElement("div", { className: "flex flex-wrap gap-2 mb-7" },
@@ -1163,15 +1456,20 @@ function ADM() {
   return React.createElement("div", { className: "min-h-screen pt-[110px] pb-24 bg-cream" },
     React.createElement("div", { className: "max-w-[1080px] mx-auto px-6 lg:px-10" },
       procModal,
+      closeModal,
+      addModal,
+      dealsModal,
       React.createElement("div", { className: "flex items-center justify-between mb-3 flex-wrap gap-3" },
         React.createElement("div", null,
           React.createElement("p", { className: "eyebrow" }, "Valet Admin"),
           React.createElement("h1", { className: "font-serif text-3xl lg:text-4xl" }, "Lead Console")),
-        React.createElement("div", { className: "flex items-center gap-3" },
+        React.createElement("div", { className: "flex items-center gap-3 flex-wrap" },
           React.createElement("button", { onClick: () => setProc(true), className: "btn-ghost" }, "Payout Procedure"),
+          React.createElement("button", { onClick: function () { setMErr(null); setAddForm({ name: "", phone: "", email: "", zip: "", wants: "", source: "Phone", ref_code: "" }); }, className: "btn-ghost" }, "+ Add Lead"),
+          React.createElement("button", { onClick: function () { setDealsOpen(true); }, className: "btn-ghost" }, "Closed Deals"),
           React.createElement("button", { onClick: refresh, disabled: busy, className: "btn-ghost" }, busy ? "..." : "Refresh"))),
       React.createElement("p", { className: "text-charcoal/55 text-sm mb-8" },
-        leads.length + " lead" + (leads.length === 1 ? "" : "s") + " \u00b7 " + newCount + " new \u00b7 all four intake forms"),
+        leads.length + " lead" + (leads.length === 1 ? "" : "s") + " \u00b7 " + newCount + " new \u00b7 all intake forms + manual leads"),
       tabs,
       stabs,
       err ? React.createElement("p", { className: "mb-6 text-sm", style: { color: "#8E4030" } }, err) : null,
