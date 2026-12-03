@@ -310,6 +310,49 @@ window.valCreditPdf = function (v) {
   document.head.appendChild(s);
 };
 </script>
+<script>
+(function () {
+  var Z = null, loading = false, waiters = [];
+  window.__valZipsReady = function () { return !!Z; };
+  window.__valLoadZips = function (cb) {
+    if (Z) { cb && cb(); return; }
+    if (cb) waiters.push(cb);
+    if (loading) return;
+    loading = true;
+    fetch("/zips.json").then(function (r) { return r.json(); }).then(function (o) {
+      var m = {}, p = 0, parts = o.Z.split(",");
+      for (var i = 0; i < parts.length; i++) {
+        var ab = parts[i].split(":");
+        p += parseInt(ab[0], 16);
+        var lab = o.C[parseInt(ab[1], 16)].split("|");
+        var co = o.T[parseInt(lab[1], 10)];
+        m[String(p).padStart(5, "0")] = lab[0] === co ? co : lab[0] + ", " + co;
+      }
+      Z = m;
+      var w = waiters; waiters = [];
+      w.forEach(function (f) { try { f(); } catch (e) {} });
+    }).catch(function () { loading = false; });
+  };
+  window.__valZipLabel = function (zip) {
+    var z = String(zip || "").replace(/[^0-9]/g, "").slice(0, 5);
+    if (z.length !== 5) return zip ? String(zip) : "";
+    if (!Z) return z;
+    if (Z[z]) return Z[z] + " · " + z;
+    var n = parseInt(z.slice(0, 3), 10), st = "";
+    if (n >= 100 && n <= 149) st = "NY";
+    else if (n >= 70 && n <= 89) st = "NJ";
+    else if (n >= 60 && n <= 69) st = "CT";
+    else if (n >= 150 && n <= 196) st = "PA";
+    return (st ? st + " (outside ad area) · " : "") + z;
+  };
+  window.__valAge = function (iso) {
+    var t = Date.parse(iso);
+    if (!t) return { text: "", days: 0 };
+    var d = Math.floor((Date.now() - t) / 86400000);
+    return { text: d <= 0 ? "Today" : d === 1 ? "1 day ago" : d + " days ago", days: d };
+  };
+})();
+</script>
 </head>
 <body>
 <noscript>
@@ -643,7 +686,10 @@ var STATUS_PRESETS = [
   { key: "contacted", label: "Contacted" },
   { key: "called", label: "Called" },
   { key: "texted", label: "Texted" },
-  { key: "closed", label: "Closed" }
+  { key: "promising", label: "Promising" },
+  { key: "waiting", label: "Credit App / Waiting" },
+  { key: "closed", label: "Closed" },
+  { key: "dead", label: "Dead" }
 ];
 function leadKey(l) { return l.source + ":" + l.id; }
 function ADM() {
@@ -654,7 +700,7 @@ function ADM() {
   var busyS = h(false); var busy = busyS[0], setBusy = busyS[1];
   var errS = h(null); var err = errS[0], setErr = errS[1];
   var procS = h(false); var proc = procS[0], setProc = procS[1];
-  var filtS = h("all"); var filt = filtS[0], setFilt = filtS[1];
+  var filtS = h("all"); var filt = filtS[0], setFilt = filtS[1]; var sfS = h("all"); var sfilt = sfS[0], setSfilt = sfS[1]; var zrS = h(0); var setZr = zrS[1];
   var openS = h(null); var openKey = openS[0], setOpenKey = openS[1];
   var draftS = h({}); var drafts = draftS[0], setDrafts = draftS[1];
   var pendS = h(""); var pend = pendS[0], setPend = pendS[1];
@@ -898,6 +944,8 @@ function ADM() {
   var newCount = 0;
   for (var ci = 0; ci < leads.length; ci++) if ((leads[ci].status || "new") === "new") newCount++;
   var shown = filt === "all" ? leads : leads.filter(function (l) { return l.source === filt; });
+  if (sfilt !== "all") shown = shown.filter(function (l) { return (l.status || "new") === sfilt; });
+  if (window.__valLoadZips && !window.__valZipsReady()) window.__valLoadZips(function () { setZr(Date.now()); });
 
   var tabs = React.createElement("div", { className: "flex flex-wrap gap-2 mb-8" },
     LEAD_TABS.map(function (s) {
@@ -914,12 +962,21 @@ function ADM() {
     })
   );
 
+  var stabs = React.createElement("div", { className: "flex flex-wrap gap-2 mb-8" },
+    [{ key: "all", label: "All statuses" }].concat(STATUS_PRESETS).map(function (sp) {
+      var active = sfilt === sp.key;
+      var cnt = sp.key === "all" ? leads.length : leads.filter(function (l) { return (l.status || "new") === sp.key; }).length;
+      return React.createElement("button", { key: "s-" + sp.key, type: "button", onClick: function () { setSfilt(sp.key); },
+        style: { padding: "5px 12px", fontSize: "0.68rem", letterSpacing: "0.1em", textTransform: "uppercase", borderRadius: "14px", border: "1px solid " + (active ? "#151616" : "rgba(21,22,22,0.2)"), background: active ? "#151616" : "transparent", color: active ? "#F4EFE3" : "rgba(21,22,22,0.65)", cursor: "pointer" } },
+        sp.label + " (" + cnt + ")");
+    }));
+
   function rowFor(lead) {
     var key = leadKey(lead);
     var isOpen = openKey === key;
     var working = pend === key;
     var status = lead.status || "new";
-    var pillBg = status === "closed" ? "#3C5D45" : status === "new" ? "#B8935C" : "#6b6b68";
+    var pillBg = ({ closed: "#3C5D45", "new": "#B8935C", promising: "#8F6F3E", waiting: "#3E5C76", dead: "#9b9b98" })[status] || "#6b6b68";
     var contact = [lead.phone, lead.email].filter(Boolean).join("  \u00b7  ");
     var flashMsg = (flash && flash.indexOf(key + "|") === 0) ? flash.slice(key.length + 1) : null;
     var draftVal = draftFor(lead);
@@ -934,10 +991,12 @@ function ADM() {
           React.createElement("span", { className: "font-serif text-lg" }, lead.name || "(no name)"),
           React.createElement("span", { className: "eyebrow", style: { color: "#8F6F3E" } }, LEAD_LABEL[lead.source] || lead.source),(function(){var c=(lead.tcpa_consent!==undefined&&lead.tcpa_consent!==null)?lead.tcpa_consent:lead.sms_consent; if(c===true||c==="true") return React.createElement("span",{style:{background:"#3C5D45",color:"#F4EFE3",fontSize:"11px",fontWeight:600,padding:"2px 9px",borderRadius:"10px",letterSpacing:"0.04em"}},"Texts OK"); if(c===false||c==="false") return React.createElement("span",{style:{background:"#e6dfcf",color:"#6b6b68",fontSize:"11px",fontWeight:600,padding:"2px 9px",borderRadius:"10px",letterSpacing:"0.04em"}},"No texts"); return null;})()),
         React.createElement("div", { className: "text-charcoal/60 text-sm mt-1" }, contact || "\u2014"),
-        lead.detail ? React.createElement("div", { className: "text-charcoal/50 text-sm mt-0.5" }, lead.detail) : null),
+        lead.detail ? React.createElement("div", { className: "text-charcoal/50 text-sm mt-0.5" }, lead.detail) : null,
+        lead.location ? React.createElement("div", { className: "text-charcoal/50 text-sm mt-0.5" }, window.__valZipLabel ? window.__valZipLabel(lead.location) : lead.location) : null),
       React.createElement("div", { className: "text-right", style: { flexShrink: 0 } },
-        React.createElement("span", { style: { background: pillBg, color: "#F4EFE3", fontSize: "0.62rem", letterSpacing: "0.14em", textTransform: "uppercase", padding: "3px 9px", whiteSpace: "nowrap" } }, status),
+        React.createElement("span", { style: { background: pillBg, color: "#F4EFE3", fontSize: "0.62rem", letterSpacing: "0.14em", textTransform: "uppercase", padding: "3px 9px", whiteSpace: "nowrap" } }, ((STATUS_PRESETS.filter(function (p) { return p.key === status; })[0]) || { label: status }).label),
         React.createElement("div", { className: "text-charcoal/55 text-xs mt-2" }, fmtDate(lead.created_at)),
+        (function () { var ag = window.__valAge ? window.__valAge(lead.created_at) : { text: "", days: 0 }; var stale = status === "new" && ag.days >= 2; return React.createElement("div", { className: "text-xs mt-1", style: { color: stale ? "#8E4030" : "rgba(21,22,22,0.55)", fontWeight: stale ? 600 : 400 } }, ag.text + (stale ? " \u00b7 needs a call" : "")); })(),
         React.createElement("div", { className: "text-charcoal/40 text-xs mt-1" }, isOpen ? "\u2013 Close" : "+ Open"))
     );
 
@@ -1010,6 +1069,7 @@ function ADM() {
       React.createElement("p", { className: "text-charcoal/55 text-sm mb-8" },
         leads.length + " lead" + (leads.length === 1 ? "" : "s") + " \u00b7 " + newCount + " new \u00b7 all four intake forms"),
       tabs,
+      stabs,
       err ? React.createElement("p", { className: "mb-6 text-sm", style: { color: "#8E4030" } }, err) : null,
       shown.length === 0
         ? React.createElement("p", { className: "text-charcoal/60" }, leads.length === 0 ? "No leads yet." : "No leads in this category.")
