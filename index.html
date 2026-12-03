@@ -700,7 +700,7 @@ function ADM() {
   var busyS = h(false); var busy = busyS[0], setBusy = busyS[1];
   var errS = h(null); var err = errS[0], setErr = errS[1];
   var procS = h(false); var proc = procS[0], setProc = procS[1];
-  var filtS = h("all"); var filt = filtS[0], setFilt = filtS[1]; var sfS = h("all"); var sfilt = sfS[0], setSfilt = sfS[1]; var zrS = h(0); var setZr = zrS[1];
+  var filtS = h("all"); var filt = filtS[0], setFilt = filtS[1]; var sfS = h("all"); var sfilt = sfS[0], setSfilt = sfS[1]; var zrS = h(0); var setZr = zrS[1]; var nnS = h({}); var newNotes = nnS[0], setNewNotes = nnS[1]; var auS = h((function () { try { return localStorage.getItem("valAuthor") || ""; } catch (e) { return ""; } })()); var author = auS[0], setAuthor = auS[1];
   var openS = h(null); var openKey = openS[0], setOpenKey = openS[1];
   var draftS = h({}); var drafts = draftS[0], setDrafts = draftS[1];
   var pendS = h(""); var pend = pendS[0], setPend = pendS[1];
@@ -743,6 +743,26 @@ function ADM() {
       var out = await adminCall(pw, { action: "mark", source: lead.source, id: lead.id, status: status });
       if (out && out.ok) { patchLead(key, { status: status }); setFlash(key + "|Status set to " + status + "."); }
       else setErr("Could not update status. " + ((out && out.error) || ""));
+    } catch (e) { setErr("Connection error."); }
+    setPend("");
+  }
+  async function addNote(lead) {
+    var key = leadKey(lead);
+    var text = String(newNotes[key] || "").trim();
+    if (!text) return;
+    if (!author) { setErr("Tap Sal or Dave (Writing as) before adding a note."); return; }
+    var stamp = new Date().toLocaleString("en-US", { month: "numeric", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+    var line = "[" + stamp + " \u00b7 " + author + "] " + text.replace(/\s*\n+\s*/g, " ");
+    var combined = (lead.notes ? String(lead.notes).replace(/\s+$/, "") + "\n" : "") + line;
+    setPend(key); setErr(null); setFlash("");
+    try {
+      var out = await adminCall(pw, { action: "notes", source: lead.source, id: lead.id, notes: combined });
+      if (out && out.ok) {
+        patchLead(key, { notes: combined });
+        setDrafts(function (p) { var n = Object.assign({}, p); n[key] = combined; return n; });
+        setNewNotes(function (p) { var n = Object.assign({}, p); n[key] = ""; return n; });
+        setFlash(key + "|Note added.");
+      } else setErr("Could not save note. " + ((out && out.error) || ""));
     } catch (e) { setErr("Connection error."); }
     setPend("");
   }
@@ -1025,13 +1045,31 @@ function ADM() {
         })),
 
       React.createElement("div", { className: "field-label mb-2" }, "Notes"),
+      (function () {
+        var lines = String(lead.notes || "").split("\n").filter(function (s) { return s.trim(); }).reverse();
+        if (!lines.length) return React.createElement("div", { className: "text-charcoal/50 text-sm mb-3" }, "No notes yet.");
+        return React.createElement("div", { className: "mb-4", style: { borderLeft: "2px solid #B8935C", paddingLeft: "12px" } },
+          lines.map(function (ln, i) {
+            var m = ln.match(/^\[([^\]]+)\]\s*(.*)$/);
+            return React.createElement("div", { key: "n" + i, className: "text-sm", style: { padding: "5px 0", borderBottom: "1px solid rgba(21,22,22,0.08)", color: "#151616" } },
+              m ? React.createElement("span", { style: { fontSize: "0.72rem", color: "#8F6F3E", fontWeight: 600, marginRight: "8px" } }, m[1]) : null,
+              m ? m[2] : ln);
+          }));
+      })(),
+      React.createElement("div", { className: "flex flex-wrap items-center gap-2 mb-2 text-sm" },
+        React.createElement("span", { className: "text-charcoal/60" }, "Writing as:"),
+        ["Sal", "Dave"].map(function (nm) {
+          var on = author === nm;
+          return React.createElement("button", { key: "a" + nm, type: "button", onClick: function () { setAuthor(nm); try { localStorage.setItem("valAuthor", nm); } catch (e) {} },
+            style: { padding: "4px 12px", fontSize: "0.72rem", letterSpacing: "0.08em", borderRadius: "14px", border: "1px solid " + (on ? "#151616" : "rgba(21,22,22,0.25)"), background: on ? "#151616" : "transparent", color: on ? "#F4EFE3" : "rgba(21,22,22,0.7)", cursor: "pointer" } }, nm);
+        })),
       React.createElement("textarea", {
-        value: draftVal, rows: 3,
+        value: newNotes[key] || "", rows: 2,
         onChange: function (e) {
           var val = e.target.value;
-          setDrafts(function (p) { var n = Object.assign({}, p); n[key] = val; return n; });
+          setNewNotes(function (p) { var n = Object.assign({}, p); n[key] = val; return n; });
         },
-        placeholder: "Call notes, next step, numbers quoted\u2026",
+        placeholder: "Add a note: call result, next step, numbers quoted\u2026",
         style: {
           width: "100%", background: "#FBF8F1", border: "1px solid rgba(21,22,22,0.18)",
           padding: "10px 12px", fontSize: "0.9rem", lineHeight: 1.55, color: "#151616",
@@ -1039,8 +1077,8 @@ function ADM() {
         }
       }),
       React.createElement("div", { className: "mt-4 flex flex-wrap gap-3 items-center" },
-        React.createElement("button", { type: "button", onClick: function () { saveNotes(lead); }, disabled: working || !dirty, className: "btn-ghost disabled:opacity-40" },
-          working ? "Saving\u2026" : (dirty ? "Save Notes" : "Notes Saved")),
+        React.createElement("button", { type: "button", onClick: function () { addNote(lead); }, disabled: working || !String(newNotes[key] || "").trim(), className: "btn-ghost disabled:opacity-40" },
+          working ? "Saving\u2026" : "Add Note"),
         lead.source === "credit_app" ? React.createElement("button", { type: "button", onClick: function () { openApp(lead.id); }, className: "btn-ghost" }, "Open Full Application") : null,
         React.createElement("button", {
           type: "button", onClick: function () { del(lead); }, disabled: working,
